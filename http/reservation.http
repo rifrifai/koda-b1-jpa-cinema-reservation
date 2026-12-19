@@ -1,0 +1,215 @@
+### ============================================================
+### Pengujian REST Client (VS Code: ekstensi "REST Client")
+### Jalankan berurutan dari atas pada database baru.
+### SUPER_ADMIN awal: superadmin / ChangeMe123! (lihat app.super-admin di application.yml)
+### ============================================================
+
+@baseUrl = http://localhost:8080
+
+###################### A. PERSIAPAN AKUN ######################
+
+### A1. Login SUPER_ADMIN
+# @name loginSuper
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{ "username": "superadmin", "password": "ChangeMe123!" }
+
+### A2. Register calon CINEMA_ADMIN (role awal CUSTOMER)
+# @name regCinemaAdmin
+POST {{baseUrl}}/api/auth/register
+Content-Type: application/json
+
+{ "username": "adminkota", "email": "adminkota@example.com", "password": "Rahasia123", "fullName": "Admin Bioskop" }
+
+### A3. SUPER_ADMIN memberi role CINEMA_ADMIN -> 200
+PUT {{baseUrl}}/api/admin/users/{{regCinemaAdmin.response.body.id}}/roles
+Authorization: Bearer {{loginSuper.response.body.accessToken}}
+Content-Type: application/json
+
+{ "roles": ["CINEMA_ADMIN"] }
+
+### A4. Login CINEMA_ADMIN (token baru, claim roles sudah berisi CINEMA_ADMIN)
+# @name loginCinemaAdmin
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{ "username": "adminkota", "password": "Rahasia123" }
+
+### A5. Register customer A
+POST {{baseUrl}}/api/auth/register
+Content-Type: application/json
+
+{ "username": "customer.a", "email": "a@example.com", "password": "Rahasia123", "fullName": "Customer A" }
+
+### A6. Login customer A
+# @name loginA
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{ "username": "customer.a", "password": "Rahasia123" }
+
+### A7. Register customer B
+POST {{baseUrl}}/api/auth/register
+Content-Type: application/json
+
+{ "username": "customer.b", "email": "b@example.com", "password": "Rahasia123", "fullName": "Customer B" }
+
+### A8. Login customer B
+# @name loginB
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{ "username": "customer.b", "password": "Rahasia123" }
+
+###################### B. ROLE-BASED ACCESS CONTROL ######################
+
+### B1. CUSTOMER membuat film -> 403
+POST {{baseUrl}}/api/movies
+Authorization: Bearer {{loginA.response.body.accessToken}}
+Content-Type: application/json
+
+{ "title": "Film Uji RBAC", "durationMinutes": 100, "genre": "Drama", "ageRating": "SU" }
+
+### B2. CINEMA_ADMIN membuat film -> 201
+POST {{baseUrl}}/api/movies
+Authorization: Bearer {{loginCinemaAdmin.response.body.accessToken}}
+Content-Type: application/json
+
+{ "title": "Film Uji RBAC", "durationMinutes": 100, "genre": "Drama", "ageRating": "SU" }
+
+### B3. CINEMA_ADMIN membuat cinema -> 403 (hanya SUPER_ADMIN)
+POST {{baseUrl}}/api/cinemas
+Authorization: Bearer {{loginCinemaAdmin.response.body.accessToken}}
+Content-Type: application/json
+
+{ "name": "Cinema Uji", "city": "Bandung", "address": "Jl. Uji No. 1" }
+
+### B4. SUPER_ADMIN membuat cinema -> 201
+POST {{baseUrl}}/api/cinemas
+Authorization: Bearer {{loginSuper.response.body.accessToken}}
+Content-Type: application/json
+
+{ "name": "Cinema Uji", "city": "Bandung", "address": "Jl. Uji No. 1" }
+
+### B5. CUSTOMER melihat katalog -> 200
+GET {{baseUrl}}/api/showtimes?size=5
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### B6. CUSTOMER membuka endpoint admin -> 403
+GET {{baseUrl}}/api/admin/bookings
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### B7. CINEMA_ADMIN membuat booking -> 403 (booking hanya untuk CUSTOMER)
+POST {{baseUrl}}/api/bookings
+Authorization: Bearer {{loginCinemaAdmin.response.body.accessToken}}
+Content-Type: application/json
+
+{ "showtimeId": 1, "showtimeSeatIds": [1] }
+
+### B8. CINEMA_ADMIN mengubah role user -> 403 (hanya SUPER_ADMIN)
+PUT {{baseUrl}}/api/admin/users/1/roles
+Authorization: Bearer {{loginCinemaAdmin.response.body.accessToken}}
+Content-Type: application/json
+
+{ "roles": ["CUSTOMER"] }
+
+###################### C. SEAT RESERVATION ######################
+
+### C1. Lihat kursi tersedia pada jadwal 1 (catat "id" = showtimeSeatId)
+# @name seats
+GET {{baseUrl}}/api/showtimes/1/seats?status=AVAILABLE
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### C2. Ringkasan ketersediaan sebelum booking
+GET {{baseUrl}}/api/showtimes/1/availability
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### C3. Customer A memesan 2 kursi -> 201, status PENDING_PAYMENT, kursi menjadi HELD
+# @name bookingA
+POST {{baseUrl}}/api/bookings
+Authorization: Bearer {{loginA.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "showtimeId": 1,
+  "showtimeSeatIds": [ {{seats.response.body.$[0].id}}, {{seats.response.body.$[1].id}} ]
+}
+
+### C4. Ketersediaan setelah booking: heldSeats = 2
+GET {{baseUrl}}/api/showtimes/1/availability
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### C5. Customer B memesan kursi yang sama -> 409 (double booking dicegah)
+POST {{baseUrl}}/api/bookings
+Authorization: Bearer {{loginB.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "showtimeId": 1,
+  "showtimeSeatIds": [ {{seats.response.body.$[1].id}}, {{seats.response.body.$[2].id}} ]
+}
+
+### C6. Pastikan kursi ke-3 tidak ikut tertahan (transaksi C5 di-rollback) -> status AVAILABLE
+GET {{baseUrl}}/api/showtimes/1/seats?status=HELD
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### C7. Memesan lebih dari batas kursi -> 422 (max 6)
+POST {{baseUrl}}/api/bookings
+Authorization: Bearer {{loginB.response.body.accessToken}}
+Content-Type: application/json
+
+{ "showtimeId": 1, "showtimeSeatIds": [1,2,3,4,5,6,7] }
+
+###################### D. OWNERSHIP, PAYMENT, CANCEL ######################
+
+### D1. Customer A melihat booking sendiri -> 200
+GET {{baseUrl}}/api/bookings/{{bookingA.response.body.id}}
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### D2. Customer B melihat booking milik A -> 403
+GET {{baseUrl}}/api/bookings/{{bookingA.response.body.id}}
+Authorization: Bearer {{loginB.response.body.accessToken}}
+
+### D3. Customer B membayar booking milik A -> 403
+POST {{baseUrl}}/api/bookings/{{bookingA.response.body.id}}/pay
+Authorization: Bearer {{loginB.response.body.accessToken}}
+
+### D4. Daftar booking milik A (paging)
+GET {{baseUrl}}/api/bookings?size=5&sort=createdAt,desc
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### D5. Customer A membayar -> 200, PAID, kursi menjadi BOOKED
+POST {{baseUrl}}/api/bookings/{{bookingA.response.body.id}}/pay
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### D6. Membatalkan booking yang sudah PAID -> 409
+POST {{baseUrl}}/api/bookings/{{bookingA.response.body.id}}/cancel
+Authorization: Bearer {{loginA.response.body.accessToken}}
+
+### D7. Customer B membuat booking lalu membatalkannya -> kursi kembali AVAILABLE
+# @name bookingB
+POST {{baseUrl}}/api/bookings
+Authorization: Bearer {{loginB.response.body.accessToken}}
+Content-Type: application/json
+
+{ "showtimeId": 1, "showtimeSeatIds": [ {{seats.response.body.$[2].id}} ] }
+
+###
+POST {{baseUrl}}/api/bookings/{{bookingB.response.body.id}}/cancel
+Authorization: Bearer {{loginB.response.body.accessToken}}
+
+###################### E. ADMIN & EXPIRATION ######################
+
+### E1. CINEMA_ADMIN melihat semua booking, filter status -> 200
+GET {{baseUrl}}/api/admin/bookings?status=PAID&size=10
+Authorization: Bearer {{loginCinemaAdmin.response.body.accessToken}}
+
+### E2. Uji expiration: ubah booking.hold-minutes menjadi 1 dan expiration-check-interval-ms menjadi 10000,
+###     buat booking (C3), jangan dibayar, tunggu >1 menit, lalu cek:
+GET {{baseUrl}}/api/admin/bookings?status=EXPIRED
+Authorization: Bearer {{loginSuper.response.body.accessToken}}
+
+### E3. Setelah expired, kursi kembali AVAILABLE dan pembayaran ditolak (409)
+POST {{baseUrl}}/api/bookings/{{bookingA.response.body.id}}/pay
+Authorization: Bearer {{loginA.response.body.accessToken}}
